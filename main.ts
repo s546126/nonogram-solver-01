@@ -305,7 +305,7 @@ function* solve(text) {
 // The whole set shares TOTAL work. Unsolved puzzles take turns, each turn a slice of work that doubles every round,
 // so easy puzzles finish in their first slice and the hard ones share all that is left. An unsolved puzzle is still
 // answered, with an empty grid of its size.
-const TOTAL = 2.4e6; // about 18 s on one core of the dev machine when every unit is spent
+const TOTAL = 2e6; // about 20 s on Node 22, one core of the dev machine, when every unit is spent
 function run(texts, done) {
   const gens = texts.map(solve);
   let open = texts.map((_, i) => i);
