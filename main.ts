@@ -27,10 +27,11 @@ function* solve(text) {
     // line automaton: pattern of 1s (block cells) and 0s (one separator between blocks); state = cells matched
     const P = [];
     c.forEach((b, j) => { if (j) P.push(0); for (let i = 0; i < b; i++) P.push(1); });
-    const n = P.length, t0 = new Int16Array(n + 1), t1 = new Int16Array(n + 1);
+    // next state on an empty (t0) or filled (t1) cell; n+1 is the dead state
+    const n = P.length, t0 = new Int16Array(n + 2), t1 = new Int16Array(n + 2);
     for (let s = 0; s <= n; s++) {
-      t0[s] = s === 0 || s === n || P[s - 1] === 0 ? s : P[s] === 0 ? s + 1 : -1;
-      t1[s] = s < n && P[s] === 1 ? s + 1 : -1;
+      t0[s] = s === 0 || s === n || P[s - 1] === 0 ? s : P[s] === 0 ? s + 1 : n + 1;
+      t1[s] = s < n && P[s] === 1 ? s + 1 : n + 1;
     }
     T0.push(t0); T1.push(t1);
   }
@@ -164,50 +165,50 @@ function* solve(text) {
   }
 
   // Belief propagation: msg[l*M+i] = P(cell i of line l filled) as line l sees it from its own clue (extrinsic).
-  const msg = new Float64Array(NL * M).fill(0.5), A =new Float64Array(M * M), Z = new Float64Array(M * M), w1 = new Float64Array(M);
+  // Rows of A (forward) and Z (backward) hold only the band of states reachable at that position, plus a spare slot
+  // n+1 that stays 0 and that the automaton's dead transitions point to, so the inner loops need no branches.
+  const msg = new Float64Array(NL * M).fill(0.5), A = new Float64Array(M * (M + 2)), Z = new Float64Array(M * (M + 2)), w1 = new Float64Array(M);
   function bpLine(l, damp) {
-    const ix = cells[l], L = ix.length, t0 = T0[l], t1 = T1[l], n = t0.length - 1, S = n + 1, D = L - n, ml = l * M;
+    const ix = cells[l], L = ix.length, t0 = T0[l], t1 = T1[l], n = t0.length - 2, S = n + 2, D = L - n, ml = l * M, mb = l < h ? h * M + l : l - h;
     let u = 0;
     for (let i = 0; i < L; i++) {
       const gv = g[ix[i]];
-      w1[i] = gv === 1 ? 1 : gv === 2 ? 0 : (u++, l < h ? msg[(h + i) * M + l] : msg[i * M + l - h]);
+      w1[i] = gv === 1 ? 1 : gv === 2 ? 0 : (u++, msg[mb + i * M]);
     }
     if (!u) return; // a solved line sends nothing useful
-    A.fill(0, 0, (L + 1) * S);
     A[0] = 1;
     for (let i = 0; i < L; i++) {
-      const p1 = w1[i], p0 = 1 - p1, o = i * S, o2 = o + S, hi = i < n ? i : n;
-      let s = 0;
-      for (let st = i - D > 0 ? i - D : 0; st <= hi; st++) {
+      const p1 = w1[i], p0 = 1 - p1, o = i * S, o2 = o + S, lo = i - D > 0 ? i - D : 0, hi = i < n ? i : n;
+      for (let st = lo; st <= hi + 1; st++) A[o2 + st] = 0;
+      A[o2 + n + 1] = 0;
+      for (let st = lo; st <= hi; st++) {
         const a = A[o + st];
-        if (a === 0) continue;
-        let t = t0[st];
-        if (t >= 0) A[o2 + t] += a * p0;
-        t = t1[st];
-        if (t >= 0) A[o2 + t] += a * p1;
+        A[o2 + t0[st]] += a * p0;
+        A[o2 + t1[st]] += a * p1;
       }
       const lo2 = i + 1 - D > 0 ? i + 1 - D : 0, hi2 = i + 1 < n ? i + 1 : n;
+      let s = 0;
       for (let st = lo2; st <= hi2; st++) s += A[o2 + st];
       if (s === 0) return;
       s = 1 / s;
       for (let st = lo2; st <= hi2; st++) A[o2 + st] *= s;
     }
-    Z.fill(0, 0, (L + 1) * S);
-    Z[L * S + n] = 1;
+    let o = L * S;
+    Z[o + n] = 1; Z[o + n + 1] = 0;
+    if (n > 0) Z[o + n - 1] = 0;
     for (let i = L - 1; i >= 0; i--) {
-      const p1 = w1[i], p0 = 1 - p1, o = i * S, o2 = o + S, hi = i < n ? i : n;
+      const p1 = w1[i], p0 = 1 - p1, o2 = o, lo = i - D > 0 ? i - D : 0, hi = i < n ? i : n;
+      o = i * S;
       let e0 = 0, e1 = 0, s = 0;
-      for (let st = i - D > 0 ? i - D : 0; st <= hi; st++) {
-        let t = t0[st];
-        const b0 = t >= 0 ? Z[o2 + t] : 0;
-        t = t1[st];
-        const b1 = t >= 0 ? Z[o2 + t] : 0;
-        const a = A[o + st];
+      for (let st = lo; st <= hi; st++) {
+        const b0 = Z[o2 + t0[st]], b1 = Z[o2 + t1[st]], a = A[o + st];
         e0 += a * b0; e1 += a * b1;
         const z = p0 * b0 + p1 * b1;
         Z[o + st] = z; s += z;
       }
-      if (s > 0) { s = 1 / s; for (let st = i - D > 0 ? i - D : 0; st <= hi; st++) Z[o + st] *= s; }
+      Z[o + n + 1] = 0;
+      if (lo > 0) Z[o + lo - 1] = 0;
+      if (s > 0) { s = 1 / s; for (let st = lo; st <= hi; st++) Z[o + st] *= s; }
       let m = e0 + e1 > 0 ? e1 / (e0 + e1) : 0.5;
       m = m < 1e-9 ? 1e-9 : m > 1 - 1e-9 ? 1 - 1e-9 : m;
       msg[ml + i] = damp * msg[ml + i] + (1 - damp) * m;
