@@ -155,11 +155,16 @@ function* solve(text) {
       if (y === x) { at = i; v[i] = 3 - g[y]; } else if (g[y] !== 3 && pos[y] < lim2) { v[i] = g[y]; ex.push(i); } else v[i] = 3;
     }
     ex.sort((a, b) => pos[ix[b]] - pos[ix[a]]);
-    const out = [];
-    for (const i of ex) {
-      const s = v[i];
-      v[i] = 3;
-      if (fwd(l, L)) { v[i] = s; out.push(ix[i]); }
+    // Same result as dropping one cell at a time, with fewer DP passes: drop a run of k cells at once (k doubling
+    // while that works); when a run leaves the line feasible, restore it and retry with half the run. A single cell
+    // that cannot be dropped is part of the explanation. Exact, since blanking more cells only relaxes the line.
+    const out = [], n = ex.length;
+    for (let i = 0, k = 1; i < n;) {
+      const c = k < n - i ? k : n - i;
+      for (let j = i; j < i + c; j++) v[ex[j]] = 3;
+      if (!fwd(l, L)) { i += c; k *= 2; continue; }
+      for (let j = i; j < i + c; j++) v[ex[j]] = g[ix[ex[j]]];
+      if (c === 1) { out.push(ix[ex[i]]); i++; } else k = c >> 1;
     }
     return out;
   }
