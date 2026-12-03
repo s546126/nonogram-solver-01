@@ -262,7 +262,7 @@ function* solve(text) {
   for (let l = 0; l < NL; l++) push(l);
   if (propagate() >= 0) return null;
   const conf = new Float64Array(N), cand = [];
-  // restarts after 50 x Luby(i) conflicts (learned clauses kept, BP messages kept)
+  // restarts after 15 x Luby(i) conflicts (learned clauses kept, BP messages kept)
   const luby = (i) => { let k = 1; while ((1 << k) - 1 < i) k++; return (1 << k) - 1 === i ? 1 << (k - 1) : luby(i - (1 << (k - 1)) + 1); };
   let ci = 0, nbp = 0, rc = 0, nres = 1;
   for (;;) {
@@ -270,7 +270,7 @@ function* solve(text) {
     if (confl >= 0) {
       if (lim.length === 1) return null;
       analyze(confl);
-      if (++rc >= 50 * luby(nres)) { rc = 0; nres++; undo(lim[1]); lim.length = 1; cand.length = 0; ci = 0; }
+      if (++rc >= 15 * luby(nres)) { rc = 0; nres++; undo(lim[1]); lim.length = 1; cand.length = 0; ci = 0; }
       continue;
     }
     if (tp === N) break;
@@ -305,7 +305,7 @@ function* solve(text) {
 // The whole set shares TOTAL work. Unsolved puzzles take turns, each turn a slice of work that doubles every round,
 // so easy puzzles finish in their first slice and the hard ones share all that is left. An unsolved puzzle is still
 // answered, with an empty grid of its size.
-const TOTAL = +(process.env.NONO_TOTAL ?? 2.4e6);
+const TOTAL = 2.4e6; // about 18 s on one core of the dev machine when every unit is spent
 function run(texts, done) {
   const gens = texts.map(solve);
   let open = texts.map((_, i) => i);
