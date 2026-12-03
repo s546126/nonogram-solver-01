@@ -8,7 +8,10 @@ const OUT = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const M = 72;
 
 // cell values: 1 filled, 2 empty, 3 unknown. Literal 2x+v-1 means "cell x has value v".
-function solve(text) {
+// work counts line DP passes over the whole run. solve is a generator: it pauses (yields) whenever work passes
+// `until`, so a scheduler can hand out work to several puzzles in turn; it returns the grid text (null: none found).
+let work = 0, until = 0;
+function* solve(text) {
   const ls = text.trim().split('\n');
   const [w, h] = ls[0].split(' ').map(Number);
   const N = w * h, NL = h + w;
@@ -33,7 +36,7 @@ function solve(text) {
   }
   const g = new Uint8Array(N).fill(3), lvl = new Int32Array(N), rsn = new Int32Array(N), pos = new Int32Array(N);
   const trail = new Int32Array(N), lim = [0];
-  let tp = 0, qhead = 0, work = 0;
+  let tp = 0, qhead = 0;
   const q = new Int32Array(NL), inq = new Uint8Array(NL);
   let qh = 0, qn = 0, qc = 0;
   const F = new Uint8Array(M * M), B = new Uint8Array(M * M), ce = new Uint8Array(M), cf = new Int32Array(M + 1), pe = new Int32Array(M + 1), pf = new Int32Array(M + 1), v = new Uint8Array(M);
@@ -164,10 +167,12 @@ function solve(text) {
   const msg = new Float64Array(NL * M).fill(0.5), A =new Float64Array(M * M), Z = new Float64Array(M * M), w1 = new Float64Array(M);
   function bpLine(l, damp) {
     const ix = cells[l], L = ix.length, t0 = T0[l], t1 = T1[l], n = t0.length - 1, S = n + 1, D = L - n, ml = l * M;
+    let u = 0;
     for (let i = 0; i < L; i++) {
       const gv = g[ix[i]];
-      w1[i] = gv === 1 ? 1 : gv === 2 ? 0 : l < h ? msg[(h + i) * M + l] : msg[i * M + l - h];
+      w1[i] = gv === 1 ? 1 : gv === 2 ? 0 : (u++, l < h ? msg[(h + i) * M + l] : msg[i * M + l - h]);
     }
+    if (!u) return; // a solved line sends nothing useful
     A.fill(0, 0, (L + 1) * S);
     A[0] = 1;
     for (let i = 0; i < L; i++) {
@@ -251,19 +256,22 @@ function solve(text) {
   for (let l = 0; l < NL; l++) push(l);
   if (propagate() >= 0) return null;
   const conf = new Float64Array(N), cand = [];
-  let ci = 0;
+  // restarts after 50 x Luby(i) conflicts (learned clauses kept, BP messages kept)
+  const luby = (i) => { let k = 1; while ((1 << k) - 1 < i) k++; return (1 << k) - 1 === i ? 1 << (k - 1) : luby(i - (1 << (k - 1)) + 1); };
+  let ci = 0, nbp = 0, rc = 0, nres = 1;
   for (;;) {
     const confl = propagate();
     if (confl >= 0) {
       if (lim.length === 1) return null;
       analyze(confl);
+      if (++rc >= 50 * luby(nres)) { rc = 0; nres++; undo(lim[1]); lim.length = 1; cand.length = 0; ci = 0; }
       continue;
     }
     if (tp === N) break;
-    if (work > 4e6) return null;
+    while (work > until) yield;
     while (ci < cand.length && g[cand[ci]] !== 3) ci++;
     if (ci >= cand.length) {
-      for (let s = 0; s < 8; s++) for (let l = 0; l < NL; l++) bpLine(l, 0.5);
+      for (let s = nbp++ ? 2 : 8; s > 0; s--) for (let l = 0; l < NL; l++) bpLine(l, 0.5);
       let best = -1, bc = -1;
       cand.length = 0; ci = 0;
       for (let x = 0; x < N; x++) {
@@ -273,9 +281,9 @@ function solve(text) {
         if (d > bc) { bc = d; best = x; }
         if (d >= 0.4999) cand.push(x);
       }
-      if (cand.length > 40) {
+      if (cand.length > 80) {
         cand.sort((a, b) => Math.abs(conf[b] - 0.5) - Math.abs(conf[a] - 0.5) || a - b);
-        cand.length = 40;
+        cand.length = 80;
       }
       if (!cand.length) cand.push(best);
     }
@@ -288,16 +296,33 @@ function solve(text) {
   return s;
 }
 
-function answer(text) {
-  const s = solve(text);
-  if (s) return s;
-  const [w, h] = text.split('\n')[0].split(' ').map(Number);
-  return ('.'.repeat(w) + '\n').repeat(h);
+// The whole set shares TOTAL work. Unsolved puzzles take turns, each turn a slice of work that doubles every round,
+// so easy puzzles finish in their first slice and the hard ones share all that is left. An unsolved puzzle is still
+// answered, with an empty grid of its size.
+const TOTAL = +(process.env.NONO_TOTAL ?? 2.4e6);
+function run(texts, done) {
+  const gens = texts.map(solve);
+  let open = texts.map((_, i) => i);
+  for (let slice = 5e4; open.length && work < TOTAL; slice *= 2) {
+    open = open.filter((i) => {
+      until = Math.min(work + slice, TOTAL);
+      const r = gens[i].next();
+      if (!r.done) return true;
+      done(i, r.value);
+      return false;
+    });
+  }
+  for (const i of open) done(i, null);
 }
+const grid = (text, s) => s ?? (([w, h]) => ('.'.repeat(w) + '\n').repeat(h))(text.split('\n')[0].split(' ').map(Number));
 
-if (process.argv[2]) process.stdout.write(answer(readFileSync(process.argv[2], 'utf8')));
-else for (const id of readdirSync(IN).sort()) {
-  const t = readFileSync(`${IN}/${id}/puzzle.txt`, 'utf8');
-  mkdirSync(`${OUT}/${id}`, { recursive: true });
-  writeFileSync(`${OUT}/${id}/solution.txt`, answer(t));
+if (process.argv[2]) {
+  const t = readFileSync(process.argv[2], 'utf8');
+  run([t], (i, s) => process.stdout.write(grid(t, s)));
+} else {
+  const ids = readdirSync(IN).sort(), texts = ids.map((id) => readFileSync(`${IN}/${id}/puzzle.txt`, 'utf8'));
+  run(texts, (i, s) => {
+    mkdirSync(`${OUT}/${ids[i]}`, { recursive: true });
+    writeFileSync(`${OUT}/${ids[i]}/solution.txt`, grid(texts[i], s));
+  });
 }
